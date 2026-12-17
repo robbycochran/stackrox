@@ -1,0 +1,74 @@
+name: Fork unit tests
+
+on:
+  push:
+    branches: [unit/full-baseline]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-unit-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    if: github.repository == 'robbycochran/stackrox' && !github.event.deleted
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [go, go-release, ui, shell]
+    env:
+      BUILD_TAG: '0.0.0'
+      DOCKER_HOST: unix:///tmp/no-docker.sock
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Check disk space
+        run: |
+          df -h .
+          free=$(df -B1 --output=avail . | tail -1)
+          if (( free < 30 * 1024**3 )); then
+            echo "::warning::Less than 30 GiB free"
+          fi
+          if (( free < 20 * 1024**3 )); then
+            echo "::error::Less than 20 GiB free"
+            exit 1
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: startsWith(matrix.suite, 'go')
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Go unit tests
+        if: startsWith(matrix.suite, 'go')
+        env:
+          GOTAGS: ${{ matrix.suite == 'go-release' && 'release' || '' }}
+          GODEBUG: fips140=on
+        run: make go-unit-tests
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: matrix.suite == 'ui'
+        with:
+          node-version-file: ui/package.json
+          package-manager-cache: false
+
+      - name: UI unit tests
+        if: matrix.suite == 'ui'
+        env:
+          CYPRESS_INSTALL_BINARY: '0'
+        run: make ui-test
+
+      - uses: ./.github/actions/setup-bats
+        if: matrix.suite == 'shell'
+
+      - name: Shell unit tests
+        if: matrix.suite == 'shell'
+        run: make shell-unit-tests
