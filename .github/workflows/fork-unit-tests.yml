@@ -48,11 +48,30 @@ jobs:
           cache: false
 
       - name: Go unit tests
+        id: go-tests
         if: startsWith(matrix.suite, 'go')
         env:
           GOTAGS: ${{ matrix.suite == 'go-release' && 'release' || '' }}
           GODEBUG: fips140=on
         run: make go-unit-tests
+
+      - name: Summarize root-module Go coverage
+        if: steps.go-tests.outcome == 'success'
+        run: |
+          test -s test-output/coverage.out
+          go tool cover -func=test-output/coverage.out > test-output/coverage-functions.txt
+          echo '### Root-module Go coverage' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 1 test-output/coverage-functions.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save Go coverage profile and function report
+        if: ${{ !cancelled() && steps.go-tests.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.suite }}
+          if-no-files-found: error
+          path: |
+            test-output/coverage.out
+            test-output/coverage-functions.txt
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         if: matrix.suite == 'ui'
