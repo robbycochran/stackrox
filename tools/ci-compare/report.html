@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>StackRox • Run comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#162a40;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1260px;margin:auto;padding:32px 4vw 64px}
+header,.controls{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+h1{font-size:clamp(26px,4vw,39px);letter-spacing:-1.3px;margin:0}
+h2{font-size:20px;margin:26px 0 8px}small,p{color:#526478}p{margin:6px 0 12px}
+.tag{letter-spacing:1.5px;font-size:12px;color:#256591;font-weight:750}
+.pill{padding:5px 12px;border-radius:14px;background:#e0f3ee;color:#046052;font-weight:650}
+.warn{color:#944100;background:#fff0d7}.bad{color:#a63b18}.good{color:#00745d}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:14px;margin:18px 0}
+section,.scroll,details{background:white;border:1px solid #dae2ea;border-radius:12px;overflow:auto}
+section,details{padding:15px 18px}summary{cursor:pointer;font-weight:650}
+section strong{font-size:23px}section div{overflow-wrap:anywhere}a{color:#14538a}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:left;font-size:14px}
+td,th{padding:11px 14px;border-bottom:1px solid #e9edf3;vertical-align:top}
+th{white-space:nowrap;color:#425973;background:#eaf0f6;font-size:12px}
+tr:last-child td{border:0}small{display:block;font-size:12px}
+td:first-child{min-width:120px;max-width:255px;overflow-wrap:anywhere;font-weight:620}
+td{overflow-wrap:anywhere}#detail td:nth-child(2){min-width:250px;max-width:480px;font:13px/1.5 ui-monospace,monospace}
+#detail td:not(:nth-child(2)){min-width:108px}#delta{font-weight:670}
+select,input,button{background:white;border:1px solid #c6d1de;border-radius:6px;padding:9px 11px;color:inherit;font:inherit;max-width:100%}
+input{flex:1;min-width:180px}button{cursor:pointer}button:disabled{opacity:.4;cursor:default}.controls{justify-content:flex-start;margin:12px 0}
+@media(max-width:660px){main{padding:16px}td,th{padding:9px}}
+</style>
+<main>
+<header><div><div class="tag">STACKROX &nbsp; / &nbsp; CI EVIDENCE</div><h1 id="scope">Run comparison</h1></div><span id="status" class="pill"></span></header>
+<div class="pair" id="runs"></div>
+<p id="delta"></p>
+<details id="notes"><summary>Review notes</summary><ul id="issues"></ul></details>
+<h2>Test execution</h2>
+<p>Step duration includes anything run by that command. Feedback measures job start to test-step completion. Times overlap across jobs.</p>
+<div class="scroll"><table><thead><tr><th>Suite</th><th>Baseline</th><th>Candidate</th><th>Step Δ</th><th>Feedback Δ</th><th>Observed results</th></tr></thead><tbody id="tests"></tbody></table></div>
+<p>Counts include subtests and repeated observations. Matching reports do not prove identical assertions, fixtures or failure detection.</p>
+<h2>Coverage</h2>
+<p>Positive counters indicate hits. Lost and gained hits use shared coordinates. Scope changes are listed separately. Different runners have no shared denominator.</p>
+<div class="scroll"><table><thead><tr><th>Suite</th><th>Baseline</th><th>Candidate</th><th>Hit changes</th><th>Scope changes</th><th>Package % changes</th></tr></thead><tbody id="coverage"></tbody></table></div>
+<h2>Inspect differences</h2>
+<p>Timing rows compare successful observations with the same ID and count. Negative deltas are faster. Cached Go durations are excluded. Timings for nested tests are not additive.</p>
+<div class="controls"><select id="kind" aria-label="Metric"></select><select id="lane" aria-label="Suite"><option value="">All suites</option></select><input type="search" id="filter" aria-label="Search observations" placeholder="Find a test, file or job"></div>
+<div class="scroll"><table id="detail"><thead><tr><th>Suite or job</th><th>Observation</th><th>Baseline</th><th>Candidate</th><th>Change</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="controls"><button id="prev">Previous</button><button id="next">Next</button><span id="count"></span></div>
+<p>Evidence is scoped to the suites above. Other jobs appear in the timing and failure views only. One pair cannot establish a stable speedup.</p>
+</main>
+<script type="application/json" id="data">__RUN_DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const report = JSON.parse($('data').textContent);
+function add(parent, tag, value, cls='') {
+  const el = document.createElement(tag);
+  el.textContent = value ?? '—';
+  el.className = cls;
+  parent.appendChild(el);
+  return el;
+}
+function time(n) {
+  if (n == null) return '—';
+  if (n < 1 && n > 0) return Math.round(n*1000)+'ms';
+  return n < 60 ? n+'s' : Math.floor(n/60)+'m '+Math.round(n%60)+'s';
+}
+const diff = n => n == null ? '—' : (n > 0 ? '+' : n < 0 ? '−' : '') + time(Math.abs(n));
+const color = n => n < 0 ? 'good' : n > 0 ? 'bad' : '';
+const show = obj => Object.entries(obj).map(([k,v])=>v+' '+k.toLowerCase()).join(' · ') || '—';
+const change = (a,b) => a==null || b==null ? null : +(b-a).toFixed(4);
+const fmt = v => v==null ? '—' : v+'%';
+const A = report.before, B = report.after;
+$('scope').textContent=report.scope;
+$('status').textContent = report.review_required ? 'Review required' : 'Observed checks matched';
+if(report.review_required) $('status').classList.add('warn');
+for (const [title,run] of [['BASELINE',A],['CANDIDATE',B]]) {
+  const box=add($('runs'),'section','');
+  add(box,'div',title,'tag');
+  add(box,'strong',time(run.seconds)+' · '+run.result);
+  const link = add(box, /^https:\/\/github\.com\//.test(run.url) ? 'a' : 'div',run.label);
+  if (link.tagName==='A') { link.href=run.url; link.rel='noreferrer'; }
+  add(box,'div',[run.branch,run.revision.slice(0,12),run.attempt && 'attempt '+run.attempt].filter(Boolean).join(' · '));
+  add(box,'small',run.workflow || 'Imported reports');
+}
+$('delta').textContent = 'Workflow time '+diff(report.seconds_delta)+'   •   '+(report.source_match ? 'Compared source inputs match' : 'Source inputs differ or are unknown');
+for (const m of report.issues) add($('issues'),'li',m);
+$('notes').open=report.issues.length>0;
+if (!report.issues.length) $('notes').hidden=true;
+const groups = new Map(['Test changes','Faster tests','Slower tests','Go package results','Faster packages','Slower packages',
+  'Lost hits','Gained hits','Removed scope','Added scope','Package percentages','Job durations','Step durations','Failed steps'].map(s=>[s,[]]));
+function timing(key,lane,id,a,b) {
+  const d=change(a,b);
+  groups.get(key).push([lane,id,time(a),time(b),diff(d),d]);
+}
+function hit(c) {
+  if(!c) return 'Unavailable';
+  return (c.total ? c.total+' · ' : '')+c.hit.toLocaleString()+' / '+c.scope.toLocaleString()+' '+(c.kind==='line'?'lines':'blocks');
+}
+for (const [name,s] of Object.entries(report.suites)) {
+  const row=add($('tests'),'tr','');
+  const lane=add(row,'td',name);
+  const info=s.before || s.after;
+  add(lane,'small',info.runner+' · '+info.layer);
+  for (const side of [s.before,s.after]) {
+    const col=add(row,'td',side ? time(side.seconds)+' · '+side.result : 'Missing');
+    if (side) {
+      add(col,'small',show(side.outcomes));
+      if (side.cached) add(col,'small',side.cached+' cached package results');
+    }
+  }
+  for(const d of [s.seconds_delta,s.feedback_delta]) add(row,'td',diff(d),color(d));
+  const verdict=add(row,'td',s.status,s.status==='matched'?'good':'bad');
+  if (!s.coverage) continue;
+  add(verdict,'small',s.changes.length+' changed IDs');
+  if (s.top_level_changes!=null) add(verdict,'small',s.top_level_changes+' top-level changes');
+  const cov=s.coverage, r=add($('coverage'),'tr','');
+  const cells=[name,hit(cov.before),hit(cov.after),cov.reason || (cov.lost.length+' lost · '+cov.gained.length+' gained'),
+    cov.reason?'—':cov.removed_scope.length+' removed · '+cov.added_scope.length+' added',info.runner==='go'?cov.packages.length:'—'];
+  for(const val of cells) add(r,'td',val);
+  if(cov.kind==='go-block') add(r.cells[3],'small',cov.lost_statements+' statements lost · '+cov.gained_statements+' gained');
+  for(const [key,list] of [['Test changes',s.changes],['Go package results',s.packages]])
+    for(const x of list) groups.get(key).push([name,x.id,show(x.before),show(x.after),x.change]);
+  for (const [label,list] of [['tests',s.test_times],['packages',s.package_times]])
+    for(const x of list) timing((x.delta<0?'Faster ':'Slower ')+label,name,x.id,x.before,x.after);
+  for(const [key,list,a,b] of [['Lost hits',cov.lost,'hit','miss'],['Gained hits',cov.gained,'miss','hit'],
+                               ['Removed scope',cov.removed_scope,'measured','absent'],['Added scope',cov.added_scope,'absent','measured']])
+    for(const id of list || []) groups.get(key).push([name,id,a,b,key]);
+  for (const x of cov.packages) groups.get('Package percentages').push([name,x.id,fmt(x.before),fmt(x.after),x.delta==null?'scope':x.delta+' pp',x.delta]);
+}
+for (const name of new Set([...Object.keys(A.jobs),...Object.keys(B.jobs)])) {
+  const a=A.jobs[name],b=B.jobs[name];
+  timing('Job durations',name,(a?.result||'absent')+' → '+(b?.result||'absent'),a?.seconds,b?.seconds);
+  for(const id of new Set([...Object.keys(a?.steps||{}),...Object.keys(b?.steps||{})]))
+    timing('Step durations',name,id,a?.steps[id],b?.steps[id]);
+  if(a?.failed.length || b?.failed.length) groups.get('Failed steps').push([name,'Reported failures',a?.failed.join(', ')||'—',b?.failed.join(', ')||'—','review']);
+}
+let page=0, size=30;
+for(const [key,rows] of groups){
+  add($('kind'),'option',key+' ('+rows.length+')').value=key;
+  rows.sort((a,b)=>Math.abs(b[5]||0)-Math.abs(a[5]||0));
+}
+function update() {
+  const key=$('kind').value;
+  const q=$('filter').value.toLowerCase();
+  const rows=groups.get(key).filter(r=>(!$('lane').value||r[0]===$('lane').value)&&r.slice(0,5).join(' ').toLowerCase().includes(q));
+  $('rows').replaceChildren();
+  for(const item of rows.slice(page*size,page*size+size)) {
+    const tr=add($('rows'),'tr','');
+    for(const text of item.slice(0,5)) add(tr,'td',text);
+  }
+  $('prev').disabled=!page;
+  $('next').disabled=(page+1)*size>=rows.length;
+  $('count').textContent=rows.length ? (page*size+1)+'–'+Math.min(rows.length,(page+1)*size)+' of '+rows.length : 'No matching observations';
+}
+function categories(){
+  $('lane').length=1;
+  for(const v of new Set(groups.get($('kind').value).map(r=>r[0]))) add($('lane'),'option',v).value=v;
+  page=0;update();
+}
+$('prev').onclick=()=>{page--;update();};
+$('next').onclick=()=>{page++;update();};
+$('kind').onchange=categories;
+$('lane').onchange=$('filter').oninput=()=>{page=0;update();};
+categories();
+</script>
+</html>
